@@ -6,7 +6,7 @@ import * as path from 'path';
 class ShellRunContentProvider implements vscode.TextDocumentContentProvider {
     private _onDidChange = new vscode.EventEmitter<vscode.Uri>();
     readonly onDidChange = this._onDidChange.event;
-    private _content: string = '';
+    private _content = '';
 
     update(uri: vscode.Uri, content: string) {
         this._content = content;
@@ -85,7 +85,7 @@ function resolveOutputType(filePath: string): string {
 }
 
 function quote(s: string): string {
-    return /^[\w.\-]+$/.test(s) ? s : `"${s}"`;
+    return /^[\w.-]+$/.test(s) ? s : `"${s}"`;
 }
 
 function buildCommand(filePath: string, args?: string, useBasename = false): string {

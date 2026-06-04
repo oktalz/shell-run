@@ -1,7 +1,7 @@
 .vscode/**
 src/**
 node_modules/**
-.eslintrc.js
+.eslintrc.json
 tsconfig.json
 **/*.map
 **/*.ts
