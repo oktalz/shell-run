@@ -112,11 +112,11 @@
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "devDependencies": {
-    "@types/node": "22.x",
+    "@eslint/js": "^10.0.0",
+    "@types/node": "24.x",
     "@types/vscode": "^1.104.0",
-    "@typescript-eslint/eslint-plugin": "^5.0.0",
-    "@typescript-eslint/parser": "^5.0.0",
-    "eslint": "^8.0.0",
-    "typescript": "^4.0.0"
+    "eslint": "^10.0.0",
+    "typescript": "^6.0.0",
+    "typescript-eslint": "^8.0.0"
   }
 }
