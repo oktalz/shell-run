@@ -91,6 +91,8 @@ function quote(s: string): string {
 function buildCommand(filePath: string, args?: string, useBasename = false): string {
     const target = useBasename ? path.basename(filePath) : filePath;
     const ext = path.extname(filePath).toLowerCase();
+    // args are passed through verbatim so the shell parses them (quotes,
+    // flags, etc.) the way the user typed them in the input box.
     const argsStr = args ? ` ${args}` : '';
     if (ext === '.bat' || ext === '.cmd') {
         return `cmd /c ${quote(target)}${argsStr}`;
@@ -132,7 +134,10 @@ function runScript(uri: vscode.Uri | undefined, args?: string) {
         await displayOutput(content, outputType);
 
         if (error && outputType !== 'outputChannel') {
-            vscode.window.showErrorMessage(`Shell Run failed (exit ${error.code})`);
+            const reason = error.code !== undefined ? `exit ${error.code}`
+                : error.signal ? `signal ${error.signal}`
+                : error.message;
+            vscode.window.showErrorMessage(`Shell Run failed (${reason})`);
         }
     });
 }

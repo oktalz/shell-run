@@ -31,6 +31,8 @@ Right-click a supported file in the **Explorer** or inside the **Editor**:
 - **Run: Execute** — run with no arguments
 - **Run: Execute with Args** — open an input box, then run with the provided arguments
 
+Arguments are passed to the script **verbatim**, so the shell parses quotes and flags exactly as typed (e.g. `--name "John Doe" --dry-run`).
+
 ## Output
 
 Where output appears is controlled by the `shell-run.outputType` setting (default: `notification`):
