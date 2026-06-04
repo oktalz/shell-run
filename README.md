@@ -51,23 +51,34 @@ Where output appears is controlled by the `shell-run.outputType` setting (defaul
 
 `tab` and `outputChannel` update line-by-line while the script runs, so you see progress immediately. `newTab` and `notification` are one-shot and render once the script exits.
 
-### Per-script output override
+### Per-script directives
 
-Add a directive anywhere in the **first 3 lines** of the script to override the setting for that file:
+Add a directive anywhere in the **first 3 lines** of the script to override settings for that file. The form is `shell-run:<key>:<value>`:
+
+| Directive | Effect |
+| --------- | ------ |
+| `shell-run:output:<type>` | Override `outputType` (`tab`, `newTab`, `outputChannel`, `notification`, `terminal`) |
+| `shell-run:interpreter:<bin>` | Run a `.sh` script with this interpreter (e.g. `zsh`), overriding the setting and shebang |
+| `shell-run:cwd:<path>` | Run with this working directory instead of the script's folder. Relative paths resolve against the script's folder; absolute paths are used as-is |
+| `shell-run:args:<args>` | Default arguments always passed to the script. Any arguments entered via **Run with Args** are added in front of these |
 
 ```sh
-# shell-run:output:notification
+# shell-run:output:outputChannel
+# shell-run:args:--env prod
+# shell-run:cwd:../build
 ```
 
 ```bat
-rem shell-run:output:outputChannel
+rem shell-run:output:newTab
 ```
 
-```powershell
-# shell-run:output:newTab
+The `interpreter` directive applies to `.sh` files only (`.bat`/`.cmd` always use `cmd`, `.ps1` always uses `powershell`):
+
+```sh
+# shell-run:interpreter:zsh
 ```
 
-The directive line is automatically stripped from the displayed output.
+Directive lines are automatically stripped from the displayed output.
 
 ## Settings
 

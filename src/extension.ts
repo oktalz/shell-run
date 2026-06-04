@@ -82,55 +82,84 @@ async function createOutputSink(outputType: string | undefined, header: string):
     };
 }
 
-function resolveShInterpreter(filePath: string): string {
+const OUTPUT_TYPES = ['tab', 'newTab', 'outputChannel', 'notification', 'terminal'];
+
+/**
+ * Per-script overrides read from `shell-run:<key>:<value>` directives placed
+ * anywhere in the first 3 lines of the file. `output` is validated against the
+ * known set; the rest are free-form (the value is the rest of the line, trimmed).
+ */
+interface Directives {
+    output?: string;
+    interpreter?: string;
+    cwd?: string;
+    args?: string;
+    shebang?: string;
+}
+
+function parseDirectives(filePath: string): Directives {
+    const result: Directives = {};
+    try {
+        const allLines = fs.readFileSync(filePath, 'utf8').split('\n');
+        if (allLines[0]?.startsWith('#!')) {
+            result.shebang = allLines[0].slice(2).trim();
+        }
+        for (const line of allLines.slice(0, 3)) {
+            // `key` is a word; `value` is the rest of the line (so args/cwd may contain spaces).
+            const match = line.match(/shell-run:(\w+):(.+)$/);
+            if (!match) {
+                continue;
+            }
+            const [, key, rawValue] = match;
+            const value = rawValue.trim();
+            if (key === 'output') {
+                if (OUTPUT_TYPES.includes(value)) {
+                    result.output = value;
+                }
+            } else if (key === 'interpreter' || key === 'cwd' || key === 'args') {
+                result[key] = value;
+            }
+        }
+    } catch {
+        // unreadable — leave directives empty
+    }
+    return result;
+}
+
+function resolveShInterpreter(directives: Directives): string {
+    if (directives.interpreter) {
+        return directives.interpreter;
+    }
     const setting = vscode.workspace.getConfiguration('shell-run').get<string>('interpreter', 'auto');
     if (setting !== 'auto') {
         return setting;
     }
-    try {
-        const firstLine = fs.readFileSync(filePath, 'utf8').split('\n')[0];
-        if (firstLine.startsWith('#!')) {
-            const shebang = firstLine.slice(2).trim();
-            // #!/usr/bin/env bash  →  bash
-            // #!/bin/bash          →  bash
-            const parts = shebang.split(/\s+/);
-            const bin = parts[0].endsWith('env') && parts[1] ? parts[1] : path.basename(parts[0]);
-            if (bin) {
-                return bin;
-            }
+    if (directives.shebang) {
+        // #!/usr/bin/env bash  →  bash
+        // #!/bin/bash          →  bash
+        const parts = directives.shebang.split(/\s+/);
+        const bin = parts[0].endsWith('env') && parts[1] ? parts[1] : path.basename(parts[0]);
+        if (bin) {
+            return bin;
         }
-    } catch {
-        // unreadable — fall through
     }
     return 'sh';
 }
 
-const OUTPUT_TYPES = ['tab', 'newTab', 'outputChannel', 'notification', 'terminal'];
-
-function resolveOutputType(filePath: string): string {
-    try {
-        const lines = fs.readFileSync(filePath, 'utf8').split('\n').slice(0, 3);
-        for (const line of lines) {
-            const match = line.match(/shell-run:output:(\S+)/);
-            if (match && OUTPUT_TYPES.includes(match[1])) {
-                return match[1];
-            }
-        }
-    } catch {
-        // unreadable — fall through
-    }
-    return vscode.workspace.getConfiguration('shell-run').get<string>('outputType', 'notification');
+function resolveOutputType(directives: Directives): string {
+    return directives.output
+        ?? vscode.workspace.getConfiguration('shell-run').get<string>('outputType', 'notification');
 }
 
 function quote(s: string): string {
     return /^[\w.-]+$/.test(s) ? s : `"${s}"`;
 }
 
-function buildCommand(filePath: string, args?: string, useBasename = false): string {
+function buildCommand(filePath: string, directives: Directives, args?: string, useBasename = false): string {
     const target = useBasename ? path.basename(filePath) : filePath;
     const ext = path.extname(filePath).toLowerCase();
     // args are passed through verbatim so the shell parses them (quotes,
-    // flags, etc.) the way the user typed them in the input box.
+    // flags, etc.) the way the user typed them / wrote them in the directive.
     const argsStr = args ? ` ${args}` : '';
     if (ext === '.bat' || ext === '.cmd') {
         return `cmd /c ${quote(target)}${argsStr}`;
@@ -138,7 +167,7 @@ function buildCommand(filePath: string, args?: string, useBasename = false): str
     if (ext === '.ps1') {
         return `powershell -ExecutionPolicy Bypass -File ${quote(target)}${argsStr}`;
     }
-    return `${resolveShInterpreter(filePath)} ${quote(target)}${argsStr}`;
+    return `${resolveShInterpreter(directives)} ${quote(target)}${argsStr}`;
 }
 
 function runScript(uri: vscode.Uri | undefined, args?: string) {
@@ -148,15 +177,29 @@ function runScript(uri: vscode.Uri | undefined, args?: string) {
         return;
     }
 
-    const dir = path.dirname(filePath);
-    const command = buildCommand(filePath, args);
+    const directives = parseDirectives(filePath);
 
-    const outputType = resolveOutputType(filePath);
+    // A `cwd` directive is resolved relative to the script's own folder, so
+    // `..` or `build` behave intuitively; an absolute path is used as-is.
+    const scriptDir = path.dirname(filePath);
+    const dir = directives.cwd ? path.resolve(scriptDir, directives.cwd) : scriptDir;
+
+    if (directives.cwd && !fs.existsSync(dir)) {
+        vscode.window.showErrorMessage(`Shell Run: cwd directory does not exist: ${dir}`);
+        return;
+    }
+
+    // Directive args run after any user-supplied args (user args take precedence
+    // by appearing first), so plain "Run" still picks up the script's defaults.
+    const combinedArgs = [args, directives.args].filter(Boolean).join(' ') || undefined;
+    const command = buildCommand(filePath, directives, combinedArgs);
+
+    const outputType = resolveOutputType(directives);
 
     if (outputType === 'terminal') {
         const terminal = vscode.window.createTerminal({ name: path.basename(filePath), cwd: dir });
         terminal.show();
-        terminal.sendText(buildCommand(filePath, args, true));
+        terminal.sendText(buildCommand(filePath, directives, combinedArgs, true));
         return;
     }
 
@@ -167,13 +210,13 @@ function runScript(uri: vscode.Uri | undefined, args?: string) {
 }
 
 /**
- * Strips any line containing a `shell-run:output:` directive from a stream of
+ * Strips any line containing a `shell-run:<key>:` directive from a stream of
  * chunks, holding back the trailing partial line until the next chunk (or
  * flush) completes it.
  */
 function makeDirectiveStripper() {
     let tail = '';
-    const keep = (line: string) => !line.includes('shell-run:output:');
+    const keep = (line: string) => !/shell-run:(output|interpreter|cwd|args):/.test(line);
     return {
         push(chunk: string): string {
             tail += chunk;
