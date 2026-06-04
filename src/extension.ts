@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { exec, ExecException } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -19,29 +19,67 @@ class ShellRunContentProvider implements vscode.TextDocumentContentProvider {
 }
 
 const shellRunProvider = new ShellRunContentProvider();
+const SHELL_RUN_TAB_URI = vscode.Uri.parse('shell-run:shell-run');
 let outputChannel: vscode.OutputChannel | undefined;
 
-async function displayOutput(content: string, outputType: string | undefined) {
-    if (outputType === 'newTab') {
-        const document = await vscode.workspace.openTextDocument({ content, language: 'plaintext' });
-        await vscode.window.showTextDocument(document);
-    } else if (outputType === 'outputChannel') {
-        if (!outputChannel) {
-            outputChannel = vscode.window.createOutputChannel('Shell Run');
-        }
-        outputChannel.show();
-        outputChannel.appendLine(content);
-    } else if (outputType === 'notification') {
-        const MAX = 500;
-        const text = content.length > MAX ? content.slice(0, MAX) + '…' : content;
-        vscode.window.showInformationMessage(text);
-    } else {
-        // default: tab
-        const uri = vscode.Uri.parse('shell-run:shell-run');
-        shellRunProvider.update(uri, content);
-        const document = await vscode.workspace.openTextDocument(uri);
-        await vscode.window.showTextDocument(document, { preview: false });
+/**
+ * An output sink for one script run. `outputChannel` and `tab` modes update
+ * live as chunks arrive; `newTab` and `notification` are one-shot and render
+ * the full buffer in `end()`.
+ */
+interface OutputSink {
+    write(chunk: string): void;
+    end(): Promise<void>;
+}
+
+function getOutputChannel(): vscode.OutputChannel {
+    if (!outputChannel) {
+        outputChannel = vscode.window.createOutputChannel('Shell Run');
     }
+    return outputChannel;
+}
+
+async function createOutputSink(outputType: string | undefined, header: string): Promise<OutputSink> {
+    if (outputType === 'outputChannel') {
+        const channel = getOutputChannel();
+        channel.clear();
+        channel.show(true);
+        channel.append(header);
+        return {
+            write: (chunk) => channel.append(chunk),
+            end: async () => { /* nothing to flush */ },
+        };
+    }
+
+    if (outputType === 'tab') {
+        let buffer = header;
+        shellRunProvider.update(SHELL_RUN_TAB_URI, buffer);
+        const document = await vscode.workspace.openTextDocument(SHELL_RUN_TAB_URI);
+        await vscode.window.showTextDocument(document, { preview: false });
+        return {
+            write: (chunk) => {
+                buffer += chunk;
+                shellRunProvider.update(SHELL_RUN_TAB_URI, buffer);
+            },
+            end: async () => { /* document tracks the buffer live */ },
+        };
+    }
+
+    // newTab and notification can't stream — buffer and render once at the end.
+    let buffer = header;
+    return {
+        write: (chunk) => { buffer += chunk; },
+        end: async () => {
+            if (outputType === 'notification') {
+                const MAX = 500;
+                const text = buffer.length > MAX ? buffer.slice(0, MAX) + '…' : buffer;
+                vscode.window.showInformationMessage(text);
+            } else {
+                const document = await vscode.workspace.openTextDocument({ content: buffer, language: 'plaintext' });
+                await vscode.window.showTextDocument(document);
+            }
+        },
+    };
 }
 
 function resolveShInterpreter(filePath: string): string {
@@ -123,26 +161,105 @@ function runScript(uri: vscode.Uri | undefined, args?: string) {
     }
 
     const showInfo = vscode.workspace.getConfiguration('shell-run').get<boolean>('showScriptInfo', false);
+    const header = (showInfo && outputType !== 'notification') ? `# ${command}\n# cwd: ${dir}\n\n` : '';
 
-    exec(command, { cwd: dir }, async (error: ExecException | null, stdout: string, stderr: string) => {
-        const cleanStdout = stdout.split('\n').filter((l: string) => !l.includes('shell-run:output:')).join('\n');
-        const body = [stderr ? `[stderr]\n${stderr}` : '', cleanStdout].filter(Boolean).join('\n')
-            || (error ? `Error: ${error.message}` : '(no output)');
-        const header = `# ${command}\n# cwd: ${dir}\n\n`;
-        const content = (showInfo && outputType !== 'notification') ? header + body : body;
+    void streamRun(command, dir, outputType, header);
+}
 
-        await displayOutput(content, outputType);
+/**
+ * Strips any line containing a `shell-run:output:` directive from a stream of
+ * chunks, holding back the trailing partial line until the next chunk (or
+ * flush) completes it.
+ */
+function makeDirectiveStripper() {
+    let tail = '';
+    const keep = (line: string) => !line.includes('shell-run:output:');
+    return {
+        push(chunk: string): string {
+            tail += chunk;
+            const nl = tail.lastIndexOf('\n');
+            if (nl === -1) {
+                return '';
+            }
+            const complete = tail.slice(0, nl); // lines without the trailing newline
+            tail = tail.slice(nl + 1);
+            const kept = complete.split('\n').filter(keep);
+            return kept.length ? kept.join('\n') + '\n' : '';
+        },
+        flush(): string {
+            const rest = tail;
+            tail = '';
+            return keep(rest) ? rest : '';
+        },
+    };
+}
 
-        if (error && outputType !== 'outputChannel') {
-            const reason = error.code !== undefined ? `exit ${error.code}`
-                : error.signal ? `signal ${error.signal}`
-                : error.message;
+async function streamRun(command: string, dir: string, outputType: string, header: string) {
+    const sink = await createOutputSink(outputType, header);
+    const stripper = makeDirectiveStripper();
+    let wroteAnything = false;
+    let finished = false;
+
+    const child = spawn(command, { cwd: dir, shell: true });
+
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+
+    child.stdout.on('data', (chunk: string) => {
+        const out = stripper.push(chunk);
+        if (out) {
+            wroteAnything = true;
+            sink.write(out);
+        }
+    });
+    child.stderr.on('data', (chunk: string) => {
+        wroteAnything = true;
+        sink.write(chunk);
+    });
+
+    child.on('error', async (err) => {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        sink.write(`Error: ${err.message}\n`);
+        await sink.end();
+        if (outputType !== 'outputChannel') {
+            vscode.window.showErrorMessage(`Shell Run failed (${err.message})`);
+        }
+    });
+
+    child.on('close', async (code, signal) => {
+        if (finished) {
+            return;
+        }
+        finished = true;
+        const rest = stripper.flush();
+        if (rest) {
+            wroteAnything = true;
+            sink.write(rest);
+        }
+        if (!wroteAnything) {
+            sink.write('(no output)');
+        }
+        await sink.end();
+
+        if (code !== 0 && outputType !== 'outputChannel') {
+            const reason = code !== null ? `exit ${code}` : signal ? `signal ${signal}` : 'unknown error';
             vscode.window.showErrorMessage(`Shell Run failed (${reason})`);
         }
     });
 }
 
 const SUPPORTED_LANGUAGES = ['shellscript', 'bat', 'powershell'];
+const SUPPORTED_EXTENSIONS = ['.sh', '.bat', '.cmd', '.ps1'];
+
+function isSupportedFile(document: vscode.TextDocument | undefined): boolean {
+    if (!document || document.uri.scheme !== 'file') {
+        return false;
+    }
+    return SUPPORTED_EXTENSIONS.includes(path.extname(document.fileName).toLowerCase());
+}
 
 class ShellRunCodeLensProvider implements vscode.CodeLensProvider {
     provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
@@ -185,6 +302,26 @@ export function activate(context: vscode.ExtensionContext) {
             runScript(uri, args);
         }),
     ];
+
+    // Status bar "Run" button — visible only when a supported file is active.
+    const statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+    statusBarItem.text = '$(play) Run';
+    statusBarItem.tooltip = 'Shell Run: execute this script';
+    statusBarItem.command = 'shell-run.execute';
+
+    const updateStatusBar = () => {
+        if (isSupportedFile(vscode.window.activeTextEditor?.document)) {
+            statusBarItem.show();
+        } else {
+            statusBarItem.hide();
+        }
+    };
+    updateStatusBar();
+
+    disposables.push(
+        statusBarItem,
+        vscode.window.onDidChangeActiveTextEditor(updateStatusBar),
+    );
 
     context.subscriptions.push(...disposables);
 }

@@ -33,17 +33,23 @@ Right-click a supported file in the **Explorer** or inside the **Editor**:
 
 Arguments are passed to the script **verbatim**, so the shell parses quotes and flags exactly as typed (e.g. `--name "John Doe" --dry-run`).
 
+### Status bar
+
+When a supported script file is the active editor, a **`▶ Run`** button appears in the status bar (bottom-right). Click it to run the current script with no arguments.
+
 ## Output
 
 Where output appears is controlled by the `shell-run.outputType` setting (default: `notification`):
 
 | Value | Behaviour |
 | ----- | --------- |
-| `tab` | Reuse a single `shell-run` tab (updated on each run) |
-| `newTab` | Open a new plain-text tab for each run |
-| `outputChannel` | Append to the **Shell Run** Output panel |
+| `tab` | Reuse a single `shell-run` tab, **streaming output live** as the script runs |
+| `newTab` | Open a new plain-text tab for each run (shown when the script finishes) |
+| `outputChannel` | Append to the **Shell Run** Output panel, **streaming output live** |
 | `notification` | Show a VS Code notification (truncated at 500 characters) |
 | `terminal` | Run in the integrated terminal (process stays alive) |
+
+`tab` and `outputChannel` update line-by-line while the script runs, so you see progress immediately. `newTab` and `notification` are one-shot and render once the script exits.
 
 ### Per-script output override
 
