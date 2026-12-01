@@ -80,6 +80,15 @@ The `interpreter` directive applies to `.sh` files only (`.bat`/`.cmd` always us
 
 Directive lines are automatically stripped from the displayed output.
 
+#### Autocomplete
+
+While editing a directive in the first 3 lines of a script, IntelliSense suggests:
+
+- the directive **keys** after you type `shell-run:`,
+- **output** types after `shell-run:output:`,
+- common **interpreters** after `shell-run:interpreter:` (`.sh` files only),
+- **folder paths** (relative to the script) after `shell-run:cwd:`.
+
 ## Settings
 
 | Setting | Default | Description |

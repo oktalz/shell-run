@@ -82,7 +82,26 @@ async function createOutputSink(outputType: string | undefined, header: string):
     };
 }
 
-const OUTPUT_TYPES = ['tab', 'newTab', 'outputChannel', 'notification', 'terminal'];
+const OUTPUT_TYPE_INFO: Record<string, string> = {
+    tab: 'Reuse a single output tab, streaming output live',
+    newTab: 'Open a new tab for each run (shown when the script exits)',
+    outputChannel: 'Append to the Shell Run Output panel, streaming output live',
+    notification: 'Show output as a VS Code notification (truncated)',
+    terminal: 'Run in the integrated terminal (process stays alive)',
+};
+const OUTPUT_TYPES = Object.keys(OUTPUT_TYPE_INFO);
+
+const INTERPRETER_SUGGESTIONS = ['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh'];
+
+/** Directives are only read from (and autocompleted in) this many leading lines. */
+const DIRECTIVE_LINES = 3;
+
+const DIRECTIVE_KEY_INFO: Record<string, string> = {
+    output: 'Where to display this script\'s output',
+    interpreter: 'Interpreter to run this .sh script with',
+    cwd: 'Working directory (relative to the script\'s folder, or absolute)',
+    args: 'Default arguments always passed to the script',
+};
 
 /**
  * Per-script overrides read from `shell-run:<key>:<value>` directives placed
@@ -104,7 +123,7 @@ function parseDirectives(filePath: string): Directives {
         if (allLines[0]?.startsWith('#!')) {
             result.shebang = allLines[0].slice(2).trim();
         }
-        for (const line of allLines.slice(0, 3)) {
+        for (const line of allLines.slice(0, DIRECTIVE_LINES)) {
             // `key` is a word; `value` is the rest of the line (so args/cwd may contain spaces).
             const match = line.match(/shell-run:(\w+):(.+)$/);
             if (!match) {
@@ -322,12 +341,95 @@ class ShellRunCodeLensProvider implements vscode.CodeLensProvider {
     }
 }
 
+class ShellRunCompletionProvider implements vscode.CompletionItemProvider {
+    async provideCompletionItems(
+        document: vscode.TextDocument,
+        position: vscode.Position,
+    ): Promise<vscode.CompletionItem[] | undefined> {
+        if (position.line >= DIRECTIVE_LINES || !isSupportedFile(document)) {
+            return undefined;
+        }
+        const linePrefix = document.lineAt(position.line).text.slice(0, position.character);
+
+        // `# shell-run:<key>:<partial-value>` — capture the key and the value typed so far.
+        const valueMatch = linePrefix.match(/shell-run:(output|interpreter|cwd):(\S*)$/);
+        if (valueMatch) {
+            const [, key, typed] = valueMatch;
+            if (key === 'output') {
+                return Object.entries(OUTPUT_TYPE_INFO).map(([name, detail]) => {
+                    const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.EnumMember);
+                    item.detail = detail;
+                    return item;
+                });
+            }
+            if (key === 'interpreter') {
+                // The interpreter directive only affects .sh scripts.
+                if (document.languageId !== 'shellscript') {
+                    return undefined;
+                }
+                return INTERPRETER_SUGGESTIONS.map(name => {
+                    const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Value);
+                    item.detail = `Run with ${name}`;
+                    return item;
+                });
+            }
+            // cwd — offer sibling directories of the script, plus `..`.
+            return this.directoryCompletions(document, typed);
+        }
+
+        // `# shell-run:` with the key not yet finished — suggest the directive keys.
+        if (/shell-run:\w*$/.test(linePrefix)) {
+            return Object.entries(DIRECTIVE_KEY_INFO).map(([name, detail]) => {
+                const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Keyword);
+                item.detail = detail;
+                item.insertText = `${name}:`;
+                // Re-trigger suggestions so the value list pops up after the `:`.
+                item.command = { command: 'editor.action.triggerSuggest', title: 'Suggest values' };
+                return item;
+            });
+        }
+
+        return undefined;
+    }
+
+    private async directoryCompletions(document: vscode.TextDocument, typed: string): Promise<vscode.CompletionItem[]> {
+        const scriptDir = path.dirname(document.uri.fsPath);
+        // Complete within the directory the user has typed so far (e.g. `../` lists the parent).
+        const slash = Math.max(typed.lastIndexOf('/'), typed.lastIndexOf('\\'));
+        const base = slash === -1 ? '' : typed.slice(0, slash + 1);
+        const searchDir = path.resolve(scriptDir, base || '.');
+        const items: vscode.CompletionItem[] = [];
+        try {
+            const entries = await fs.promises.readdir(searchDir, { withFileTypes: true });
+            for (const entry of entries) {
+                if (entry.isDirectory()) {
+                    const item = new vscode.CompletionItem(entry.name, vscode.CompletionItemKind.Folder);
+                    item.insertText = entry.name + '/';
+                    items.push(item);
+                }
+            }
+        } catch {
+            // unreadable directory — no suggestions
+        }
+        if (base === '') {
+            const parent = new vscode.CompletionItem('..', vscode.CompletionItemKind.Folder);
+            parent.insertText = '../';
+            items.push(parent);
+        }
+        return items;
+    }
+}
+
 export function activate(context: vscode.ExtensionContext) {
     const codeLensProvider = new ShellRunCodeLensProvider();
+    const completionProvider = new ShellRunCompletionProvider();
     const disposables = [
         vscode.workspace.registerTextDocumentContentProvider('shell-run', shellRunProvider),
         ...SUPPORTED_LANGUAGES.map(lang =>
             vscode.languages.registerCodeLensProvider({ language: lang }, codeLensProvider)
+        ),
+        ...SUPPORTED_LANGUAGES.map(lang =>
+            vscode.languages.registerCompletionItemProvider({ language: lang }, completionProvider, ':', '/', '\\')
         ),
 
         vscode.commands.registerCommand('shell-run.execute', (uri: vscode.Uri) => {

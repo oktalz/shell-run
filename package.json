@@ -7,7 +7,7 @@
   },
   "publisher": "ZlatkoBratkovic",
   "license": "ISC",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "engines": {
     "vscode": "^1.104.0"
   },
@@ -36,10 +36,10 @@
             "terminal"
           ],
           "enumDescriptions": [
-            "Reuse a single output tab",
-            "Open a new tab for each execution",
-            "Show output in the Output panel",
-            "Show output as a VS Code notification",
+            "Reuse a single output tab, streaming output live",
+            "Open a new tab for each run (shown when the script exits)",
+            "Append to the Shell Run Output panel, streaming output live",
+            "Show output as a VS Code notification (truncated)",
             "Run in the integrated terminal (process stays alive)"
           ]
         },
